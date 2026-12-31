@@ -267,28 +267,10 @@ const blockColors = [
 const LINE_HEIGHT = 20; // Muss zur CSS line-height passen
 
 /* Hilfsdaten */
-const knownProps = [
-    // Geometrie
-    "x","y","breite","hoehe","versatz","farbe",
-    "xM","yM","radius","ebene",
-    "xA","yA","xE","yE","dicke", "z",
-
-    // Bewegung
-    "vx","vy_move","gravity","ground",
-
-    // Rotation
-    "winkel","rotSpeed","pivotX","pivotY"
-];
+const knownProps = [...new Set(Object.values(PocosParserValidation.attributes).flat())];
 
 // ✅ Klassen-spezifische Attribute
-const classAttributes = {
-    "Rechteck": ["x", "y", "breite", "hoehe", "farbe", "visible", "z", "ebene", "winkel", "pivotX", "pivotY"],
-    "Kreis": ["xM", "yM", "radius", "farbe", "visible", "z", "ebene", "winkel", "pivotX", "pivotY"],
-    "Ellipse": ["x", "y", "breite", "hoehe", "farbe", "visible", "z", "ebene", "winkel", "pivotX", "pivotY"],
-    "Dreieck": ["x", "y", "breite", "hoehe", "versatz", "farbe", "visible", "z", "ebene", "winkel", "pivotX", "pivotY"],
-    "Linie": ["xA", "yA", "xE", "yE", "winkel", "farbe", "dicke", "visible", "z", "ebene", "pivotX", "pivotY"],
-    "Gruppe": ["vx", "vy_move", "gravity"]
-};
+const classAttributes = PocosParserValidation.attributes;
 
 // ✅ Ähnlichkeitsprüfung (Vorschläge)
 function getSuggestion(word, list) {
@@ -441,7 +423,7 @@ const tooltips = {
 
     inDenHintergrund: "Schiebt das Objekt ganz nach hinten.\n\nBeispiel:\ninDenHintergrund();",
 
-    ebene: "Setzt die Ebene des Objekts.\n\nHöherer Wert = weiter vorne.\n\nBeispiel:\nebene(5);",
+    ebene: "Setzt die Ebene des Objekts oder verschiebt alle Gruppenmitglieder gemeinsam. Bei Gruppen bleiben die relativen Ebenen der Mitglieder erhalten.\n\nHöherer Wert = weiter vorne.\n\nBeispiel:\nr1.ebene = 5;\ng.ebene = 5;\noder: g.ebene(5);",
 
 // =====================
 // Sichtbarkeit
@@ -912,28 +894,11 @@ function checkErrors(){
     lineErrors = {};
     const declared = collectDeclaredObjects();
     const declaredInOrder = new Set();
-    const methodParameterCounts = {
-        drehen: [1], DrehpunktSetzen: [2], wandern: [2], WandernBeenden: [0],
-        rotieren: [1], RotationBeenden: [0], fallen: [0, 1], FallBeenden: [0],
-        huepfen: [1], huepfenBeenden: [0], nachVorne: [0], inDenVordergrund: [0],
-        nachHinten: [0], inDenHintergrund: [0], ausblenden: [0], einblenden: [0],
-        ebene: [1], einbinden: [1], entfernen: [1], verschieben: [2],
-        warte: [1], setzeZeichenflaeche: [1, 2]
-    };
     function parameterCount(params) {
         return params.trim() === "" ? 0 : params.split(",").length;
     }
     function checkParameterCount(methodName, params) {
-        const allowed = methodParameterCounts[methodName];
-        if (!allowed) return null;
-        const values = params.trim() === "" ? [] : params.split(",");
-        if (values.some(value => value.trim() === "")) {
-            return `Übergabeparameter fehlt in Methode '${methodName}'`;
-        }
-        const count = parameterCount(params);
-        if (allowed.includes(count)) return null;
-        const expected = allowed.length === 1 ? `${allowed[0]}` : `${allowed.slice(0, -1).join(" oder ")} oder ${allowed.at(-1)}`;
-        return `Methode '${methodName}' benötigt ${expected} Parameter`;
+        return PocosParserValidation.checkMethodParameters(methodName, params);
     }
     // ❌ nicht global!
 // ✅ pro Zeile berechnen
@@ -965,6 +930,16 @@ function checkErrors(){
         // Aufrufe in dieser Sprache stehen direkt an der öffnenden Klammer.
         if (/\w\s+\(/.test(line)) {
             lineErrors[i] = "Leerzeichen vor '(' entfernen";
+            continue;
+        }
+        // Ein Punkt darf nicht Teil des Objektnamens vor einem Konstruktor sein.
+        if (/^[A-Za-z_]\w*\s*\.\s*=\s*new\b/.test(line)) {
+            lineErrors[i] = "Ungültiger Objektname: Vor '=' darf kein Punkt stehen";
+            continue;
+        }
+        // Attributwerte sind Werte, keine Aufrufe wie 700().
+        if (/^[A-Za-z_]\w*\.[A-Za-z_]\w*\s*=\s*-?\d+(?:\.\d+)?\s*\(/.test(line)) {
+            lineErrors[i] = "Ungültiger Attributwert: Zahlen können nicht wie Methoden aufgerufen werden";
             continue;
         }
         // Ein Methodenaufruf ist eine Anweisung und kann nicht zugewiesen werden.
@@ -1096,17 +1071,9 @@ function checkErrors(){
                 continue;
             }
 
-            const ctorFull = line.match(/^\s*([A-Za-z_]\w*)\s*=\s*new\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*;$/);
-            if (!ctorFull) {
-                lineErrors[i] = "Konstruktor benötigt Klammern, z.B. r1 = new Rechteck();";
-                continue;
-            }
-            if (!classAttributes[typeName]) {
-                lineErrors[i] = `Konstruktor '${typeName}' existiert nicht`;
-                continue;
-            }
-            if (typeName !== "Gruppe" && parameterCount(ctorFull[3]) !== 0) {
-                lineErrors[i] = `Konstruktor '${typeName}' erwartet keine Parameter`;
+            const parsedConstructor = PocosParserValidation.parseConstructor(line);
+            if (!parsedConstructor || parsedConstructor.error) {
+                lineErrors[i] = parsedConstructor?.error || "Konstruktor benötigt Klammern, z.B. r1 = new Rechteck();";
                 continue;
             }
             if (declaredInOrder.has(varName)) {
@@ -1246,9 +1213,10 @@ function checkErrors(){
 
             const varName = objMethodMatch[1];
             const methodName = objMethodMatch[2];
+            const objType = getObjectType(varName, i);
 
             // ✅ Objekt gehört zu Gruppe → Fehler
-            if (groupMembership[varName] !== undefined) {
+            if (groupMembership[varName] !== undefined && objType !== "Gruppe") {
                 lineErrors[i] = `Objekt '${varName}' gehört zu Gruppe '${groupMembership[varName]}'. Verwende ${groupMembership[varName]}.${varName}.${methodName}()`;
                 continue;
             }
@@ -1308,11 +1276,12 @@ function checkErrors(){
         const varName = attrMatch[1];
         const attrName = attrMatch[2];
         const value = attrMatch[3].trim();
+        const objType = getObjectType(varName, i);
 
 
 
         // ✅ Gruppenprüfung
-        if (groupMembership[varName] !== undefined) {
+        if (groupMembership[varName] !== undefined && objType !== "Gruppe") {
             lineErrors[i] = `Objekt '${varName}' gehört zu Gruppe '${groupMembership[varName]}'. Verwende ${groupMembership[varName]}.${varName}`;
             continue;
         }
@@ -1332,8 +1301,6 @@ function checkErrors(){
         }
 
             // ❌ unbekanntes Attribut oder Attribut nicht für diese Klasse
-            const objType = getObjectType(varName, i);
-            
             // Prüfe zuerst, ob das Attribut überhaupt existiert
             if (!knownProps.includes(attrName)) {
                 lineErrors[i] = `Attribut '${attrName}' existiert nicht`;
@@ -1754,6 +1721,9 @@ function renderEditor(){
 ========================= */
 function executeCode(){
 
+    checkErrors();
+    if (Object.keys(lineErrors).length > 0) return;
+
     currentCode = editorLines
         .map(line => line.text)   // ✅ ALLE Zeilen
         .join("\n");
@@ -1960,10 +1930,26 @@ function initUMLClicks() {
         const word = target.innerText.trim()
             .split("(")[0]   // Methoden ohne Klammern
             .trim();
+        const hasMethodSignature = /\([^)]*\)/.test(target.innerText);
 
         if (!word) return;
 
         let insert = "";
+        const groupCardClick = Boolean(target.closest("#gruppe-card"));
+        const textBeforeCursor = codeEditor.value.substring(0, codeEditor.selectionStart);
+        const existingGroupPrefix = textBeforeCursor.match(/[A-Za-z_]\w*\.$/);
+        const declaredGroup = groupCardClick
+            ? codeEditor.value.match(/^\s*([A-Za-z_]\w*)\s*=\s*new\s+Gruppe\s*\(/m)
+            : null;
+        const groupMembers = declaredGroup
+            ? (codeEditor.value.match(new RegExp(`^\\s*${declaredGroup[1]}\\s*=\\s*new\\s+Gruppe\\s*\\(([^)]*)\\)`, "m"))?.[1] || "")
+                .split(",").map(name => name.trim()).filter(Boolean)
+            : [];
+        const declaredObjects = [...codeEditor.value.matchAll(/^\s*([A-Za-z_]\w*)\s*=\s*new\s+(?!Gruppe\b)[A-Za-z_]\w*/gm)]
+            .map(match => match[1]);
+        const groupPrefix = groupCardClick
+            ? existingGroupPrefix ? "" : declaredGroup ? `${declaredGroup[1]}.` : ""
+            : "";
 
 
         // ✅ KLASSEN (NEU)
@@ -1980,14 +1966,29 @@ function initUMLClicks() {
 
 
         // ✅ Methode
-        else if (allMethods.includes(word)) {
-            insert = `${word}();`;
+        else if (allMethods.includes(word) && hasMethodSignature) {
+            const signature = target.innerText.match(/\(([^)]*)\)/);
+            const parameters = signature && signature[1].trim()
+                ? signature[1].split(",")
+                    .map(parameter => parameter.trim())
+                    .filter(parameter => parameter && !/\[\s*opt\s*\]/i.test(parameter))
+                    .map(parameter => {
+                        if (/name|objekt/i.test(parameter)) {
+                            const name = word === "entfernen"
+                                ? groupMembers[0]
+                                : declaredObjects.find(candidate => !groupMembers.includes(candidate));
+                            return `"${name || "objektname"}"`;
+                        }
+                        return "0";
+                    })
+                : [];
+            insert = `${groupPrefix}${word}(${parameters.join(", ")});`;
         }
 
 
         // ✅ Attribute
         else if (knownProps.includes(word)) {
-            insert = `${word} = `;
+            insert = `${groupPrefix}${word} = `;
         }
         if (!insert) return;
 
@@ -2277,7 +2278,7 @@ Zeichen-Editor für Punktnotation (6. Jahrgangsstufe BY)
                © Thomas Helfer, 2026
                
 Nur für Unterrichtszwecke. Weitergabe erlaubt.
-Version: 1.2.2
+Version: 1.2.4
 `;
 
 
@@ -2346,6 +2347,7 @@ function highlightObjectFromCursor() {
     const line = editorLines[realIndex].text;
 
     // 🔎 Objektname extrahieren
+    const groupMemberAccess = line.match(/^\s*[A-Za-z_]\w*\.([A-Za-z_]\w*)\.[A-Za-z_]\w*(?:\s*=|\s*\()/);
 // 🔎 1. Zugriff mit Punkt (r1.x)
     let match = line.match(/([A-Za-z_]\w*)\./);
 
@@ -2355,7 +2357,9 @@ function highlightObjectFromCursor() {
     let name = null;
     let type = null;
 
-    if (match) {
+    if (groupMemberAccess) {
+        name = groupMemberAccess[1];
+    } else if (match) {
         name = match[1];
     } else if (constructorMatch) {
         name = constructorMatch[1];

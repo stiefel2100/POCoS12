@@ -28,6 +28,91 @@ let rememberedSelectedObjectName = null;
 let objectCardObjectName = null;
 // "move" | "start" | "end"
 
+function adjustGroupLayer(group, delta, visited = new Set()) {
+    if (!group || !Array.isArray(group.members) || !Number.isFinite(delta)) return;
+    visited.add(group.name);
+
+    for (const memberName of group.members) {
+        if (visited.has(memberName)) continue;
+        visited.add(memberName);
+
+        const nestedGroup = groups[memberName];
+        if (nestedGroup) {
+            nestedGroup.z = (Number(nestedGroup.z) || 0) + delta;
+            adjustGroupLayer(nestedGroup, delta, visited);
+        }
+
+        const member = objects[memberName];
+        if (member) member.z = (Number(member.z) || 0) + delta;
+    }
+}
+
+function setGroupLayer(group, layer) {
+    const targetLayer = Number(layer);
+    if (!group || !Number.isFinite(targetLayer)) {
+        addError(currentLine, "Ebene muss eine Zahl sein");
+        return;
+    }
+
+    const currentLayer = Number(group.z) || 0;
+    const delta = targetLayer - currentLayer;
+    group.z = targetLayer;
+    adjustGroupLayer(group, delta);
+}
+
+function getGroupObjects(group, visitedGroups = new Set(), visitedObjects = new Set()) {
+    if (!group || visitedGroups.has(group.name)) return [];
+    visitedGroups.add(group.name);
+    const result = [];
+
+    for (const memberName of group.members || []) {
+        const member = objects[memberName];
+        if (member && !visitedObjects.has(memberName)) {
+            visitedObjects.add(memberName);
+            result.push(member);
+        }
+        const nestedGroup = groups[memberName];
+        if (nestedGroup) result.push(...getGroupObjects(nestedGroup, visitedGroups, visitedObjects));
+    }
+    return result;
+}
+
+function getGroupTree(group, visited = new Set()) {
+    if (!group || visited.has(group.name)) return [];
+    visited.add(group.name);
+    const result = [group];
+    for (const memberName of group.members || []) {
+        if (groups[memberName]) result.push(...getGroupTree(groups[memberName], visited));
+    }
+    return result;
+}
+
+function moveGroup(group, dx, dy) {
+    for (const member of getGroupObjects(group)) {
+        member.x += dx;
+        member.y += dy;
+    }
+    for (const nestedGroup of getGroupTree(group)) {
+        if (nestedGroup.pivotX !== undefined) nestedGroup.pivotX += dx;
+        if (nestedGroup.pivotY !== undefined) nestedGroup.pivotY += dy;
+    }
+}
+
+function setGroupVisibility(group, visible) {
+    group.visible = visible;
+    for (const member of getGroupObjects(group)) member.visible = visible;
+}
+
+function rotateNestedGroupPivots(group, centerX, centerY, cos, sin) {
+    for (const nestedGroup of getGroupTree(group).slice(1)) {
+        if (nestedGroup.pivotX === undefined || nestedGroup.pivotY === undefined) continue;
+        const dx = nestedGroup.pivotX - centerX;
+        const dy = nestedGroup.pivotY - centerY;
+        nestedGroup.pivotX = centerX + dx * cos - dy * sin;
+        nestedGroup.pivotY = centerY + dx * sin + dy * cos;
+    }
+}
+
 
 const methods = {
     //Bewegung
@@ -57,17 +142,7 @@ const methods = {
 
         // ✅ GRUPPE
         if (groups[obj.name]) {
-
-            const g = groups[obj.name];
-
-            for (let name of g.members) {
-                const o = objects[name];
-                if (!o) continue;
-
-                o.x += dx;
-                o.y += dy;
-            }
-
+            moveGroup(groups[obj.name], dx, dy);
             return;
         }
 
@@ -207,10 +282,18 @@ const methods = {
     },
 
     ausblenden(obj) {
+        if (groups[obj.name] === obj) {
+            setGroupVisibility(obj, false);
+            return;
+        }
         obj.visible = false;
     },
 
     einblenden(obj) {
+        if (groups[obj.name] === obj) {
+            setGroupVisibility(obj, true);
+            return;
+        }
         obj.visible = true;
     },
 
@@ -242,19 +325,50 @@ const methods = {
     },
 
     nachVorne(obj){
-        obj.z += 1;
+        if (groups[obj.name] === obj) {
+            obj.z = (Number(obj.z) || 0) + 1;
+            adjustGroupLayer(obj, 1);
+            return;
+        }
+        obj.z = (Number(obj.z) || 0) + 1;
     },
 
     nachHinten(obj){
-        obj.z -= 1;
+        if (groups[obj.name] === obj) {
+            obj.z = (Number(obj.z) || 0) - 1;
+            adjustGroupLayer(obj, -1);
+            return;
+        }
+        obj.z = (Number(obj.z) || 0) - 1;
     },
 
     inDenVordergrund(obj){
+        if (groups[obj.name] === obj) {
+            setGroupLayer(obj, 1000);
+            return;
+        }
         obj.z = 1000;
     },
 
     inDenHintergrund(obj){
+        if (groups[obj.name] === obj) {
+            setGroupLayer(obj, -1000);
+            return;
+        }
         obj.z = -1000;
+    },
+
+    ebene(obj, params){
+        const layer = params[0];
+        if (groups[obj.name] === obj) setGroupLayer(obj, layer);
+        else {
+            const numericLayer = Number(layer);
+            if (!Number.isFinite(numericLayer)) {
+                addError(currentLine, "Ebene muss eine Zahl sein");
+                return;
+            }
+            obj.z = numericLayer;
+        }
     },
 
     entfernen(obj, params) {
@@ -465,6 +579,17 @@ function getLineEndpoints(obj) {
         xE: obj.x + dx,
         yE: obj.y + dy
     };
+}
+
+function setLineEndpoint(obj, property, value) {
+    const endpoints = getLineEndpoints(obj);
+    endpoints[property] = Number(value);
+    const dx = endpoints.xE - endpoints.xA;
+    const dy = endpoints.yE - endpoints.yA;
+    obj.laenge = Math.hypot(dx, dy);
+    obj.winkel = Math.atan2(dy, dx) * 180 / Math.PI;
+    obj.x = (endpoints.xA + endpoints.xE) / 2;
+    obj.y = (endpoints.yA + endpoints.yE) / 2;
 }
 
 function updateGruppeCardVisibility() {
@@ -685,13 +810,7 @@ function onMouseMove(e){
         const dx = x - (obj._lastMouseX ?? x);
         const dy = y - (obj._lastMouseY ?? y);
 
-        for(let name of selectedGroup.members){
-            const o = objects[name];
-            if(!o) continue;
-
-            o.x += dx;
-            o.y += dy;
-        }
+        moveGroup(selectedGroup, dx, dy);
 
         obj._lastMouseX = x;
         obj._lastMouseY = y;
@@ -996,13 +1115,24 @@ function saveOriginalObjectAttrs(obj) {
     originalObjectAttrs = { ...(source || obj) };
 }
 
+function replaceObjectCardAssignmentLines(lines, patterns, replacement) {
+    let replaced = false;
+    for (let index = 0; index < lines.length; index++) {
+        const entry = lines[index];
+        const text = typeof entry === "string" ? entry : entry?.text;
+        if (typeof text !== "string" || !patterns.some(pattern => pattern.test(text))) continue;
+        if (typeof entry === "string") lines[index] = replacement;
+        else entry.text = replacement;
+        replaced = true;
+    }
+    return replaced;
+}
+
 function insertObjectCardLine(obj, attrLabel, displayValue) {
     const editor = document.getElementById("codeEditor");
     if (!editor) return;
     const lines = editor.value.split("\n");
-    const codeAttr = attrLabel === "ebene" ? "ebene" :
-        obj.type === "Kreis" && attrLabel === "xM" ? "x" :
-        obj.type === "Kreis" && attrLabel === "yM" ? "y" : attrLabel;
+    const codeAttr = attrLabel;
     const groupName = typeof getGroupOfObject === "function" ? getGroupOfObject(obj.name) : null;
     const anchorName = groupName || obj.name;
     const escapedAnchor = anchorName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1011,6 +1141,14 @@ function insertObjectCardLine(obj, attrLabel, displayValue) {
     const assignment = `${groupName ? `${groupName}.` : ""}${obj.name}.${codeAttr}`;
     const escapedAssignment = assignment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const existingPattern = new RegExp(`^\\s*${escapedAssignment}\\s*=`);
+    const legacyCodeAttr = obj.type === "Kreis" && attrLabel === "xM" ? "x" :
+        obj.type === "Kreis" && attrLabel === "yM" ? "y" : null;
+    const legacyAssignment = legacyCodeAttr
+        ? `${groupName ? `${groupName}.` : ""}${obj.name}.${legacyCodeAttr}`
+        : null;
+    const legacyPattern = legacyAssignment
+        ? new RegExp(`^\\s*${legacyAssignment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*=`)
+        : null;
     let value = Number(displayValue);
     if (!Number.isFinite(value)) value = displayValue;
     if (codeAttr === "x" && groupName && ["Rechteck", "Ellipse", "Dreieck"].includes(obj.type)) value += (obj.breite || 0) / 2;
@@ -1029,9 +1167,8 @@ function insertObjectCardLine(obj, attrLabel, displayValue) {
     }
     const attrLine = `${assignment} = ${value};`;
     const constructorIndex = lines.findIndex(line => constructorPattern.test(line));
-    const targetIndex = lines.findIndex(line => existingPattern.test(line));
-    if (targetIndex >= 0) {
-        lines[targetIndex] = attrLine;
+    const assignmentPatterns = [existingPattern, legacyPattern].filter(Boolean);
+    if (replaceObjectCardAssignmentLines(lines, assignmentPatterns, attrLine)) {
     } else if (constructorIndex < 0) {
         lines.push(attrLine);
     } else {
@@ -1064,6 +1201,11 @@ function insertObjectCardLine(obj, attrLabel, displayValue) {
     editor.focus();
     editor.setSelectionRange(position, position);
     editor.dispatchEvent(new Event("input", { bubbles: true }));
+    // The input handler preserves collapsed lines. Update matching hidden copies
+    // too, so a later stale assignment cannot keep the blue arrow visible.
+    if (typeof editorLines !== "undefined") {
+        replaceObjectCardAssignmentLines(editorLines, assignmentPatterns, attrLine);
+    }
     selectedObject = obj;
     updateObjectCard(obj);
 }
@@ -1198,20 +1340,30 @@ function runCode(code, dt){
                     continue;
                 }
 
-                const obj = objects[objName];
+                const obj = objects[objName] || groups[objName];
+                if (!obj) {
+                    addError(currentLine, `Objekt oder Gruppe '${objName}' existiert nicht`);
+                    currentLine++;
+                    continue;
+                }
+
+                const parameterError = PocosParserValidation.checkMethodParameters(method, groupMethodMatch[4]);
+                if (parameterError) {
+                    addError(currentLine, parameterError);
+                    currentLine++;
+                    continue;
+                }
 
                 // Parameter
-                const params = groupMethodMatch[4]
-                    ? groupMethodMatch[4].split(",").map(p => {
-                        p = p.trim();
-                        if (!isNaN(parseFloat(p))) return parseFloat(p);
-                        return p;
-                    })
-                    : [];
+                const params = PocosParserValidation.splitParameters(groupMethodMatch[4]).map(p => {
+                    if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
+                        return p.slice(1, -1);
+                    }
+                    if (p !== "" && Number.isFinite(Number(p))) return Number(p);
+                    return p;
+                });
 
-                if (methods[method]) {
-                    methods[method](obj, params);
-                }
+                methods[method](obj, params);
 
                 currentLine++;
                 continue;
@@ -1229,7 +1381,7 @@ function runCode(code, dt){
                 method = methodMatch[2];
             //Gruppenprüfung
 
-                if (getGroupOfObject(objName)) {
+                if (getGroupOfObject(objName) && !groups[objName]) {
                     addError(
                         currentLine,
                         `Objekt '${objName}' gehört zu einer Gruppe`
@@ -1259,22 +1411,21 @@ function runCode(code, dt){
                     continue;
                 }
 
+                const parameterError = PocosParserValidation.checkMethodParameters(method, methodMatch[3]);
+                if (parameterError) {
+                    addError(currentLine, parameterError);
+                    currentLine++;
+                    continue;
+                }
+
                 // ✅ DIREKT AUSFÜHREN
-                const params = methodMatch[3]
-                    ? methodMatch[3].split(",").map(p => {
-                        p = p.trim();
-
-                        if(p.startsWith('"') || p.startsWith("'")){
-                            return p.substring(1, p.length - 1);
-                        }
-
-                        if(!isNaN(parseFloat(p))){
-                            return parseFloat(p);
-                        }
-
-                        return p;
-                    })
-                    : [];
+                const params = PocosParserValidation.splitParameters(methodMatch[3]).map(p => {
+                    if ((p.startsWith('"') && p.endsWith('"')) || (p.startsWith("'") && p.endsWith("'"))) {
+                        return p.slice(1, -1);
+                    }
+                    if (p !== "" && Number.isFinite(Number(p))) return Number(p);
+                    return p;
+                });
 
                 if(objects[objName]){
                     applyMethod(objects[objName], method, params);
@@ -1304,9 +1455,24 @@ function runCode(code, dt){
             // =========================
             // ✅ Objekterstellung
             // =========================
-            let groupMatch = line.match(/^(\w+)\s*=\s*new\s+Gruppe\s*\(([^)]*)\);$/);
+            const parsedConstructor = PocosParserValidation.parseConstructor(line);
+            if (parsedConstructor?.error) {
+                addError(currentLine, parsedConstructor.error);
+                currentLine++;
+                continue;
+            }
+            const groupMatch = parsedConstructor?.type === "Gruppe"
+                ? [line, parsedConstructor.name, parsedConstructor.params]
+                : null;
+            const createMatch = parsedConstructor
+                ? [line, parsedConstructor.name, parsedConstructor.type]
+                : null;
 
-            let createMatch = line.match(/^(\w+)\s*=\s*new\s+(\w+)/);
+            if (createMatch && (objects[createMatch[1]] || groups[createMatch[1]])) {
+                addError(currentLine, `Objektname '${createMatch[1]}' wurde bereits verwendet`);
+                currentLine++;
+                continue;
+            }
 
             if(groupMatch){
                 const groupName = groupMatch[1];
@@ -1316,17 +1482,24 @@ function runCode(code, dt){
                     .map(x => x.trim())
                     .filter(x => x.length > 0);
 
+                const missingMember = members.find(name => !objects[name] && !groups[name]);
+                if (missingMember) {
+                    addError(currentLine, `Objekt oder Gruppe '${missingMember}' existiert nicht`);
+                    currentLine++;
+                    continue;
+                }
+
                 // ✅ Gruppe als Objekt anlegen
                 groups[groupName] = {
                     name: groupName,
                     members: members,
+                    z: 0,
                     vx: 0,
+                    vy: 0,
                     vy_move: 0,
                     gravity: 0
                 };
                 updateGruppeCardVisibility(); // ✅ NEU: Gruppe erstellt → Karte aktualisieren
-                console.log("Gruppe erstellt:", groupName, "→", members);
-
                 currentLine++;
                 continue;
             }
@@ -1480,7 +1653,7 @@ function runCode(code, dt){
                     continue;
                 }
 
-                const obj = objects[innerObjName];
+                const obj = objects[innerObjName] || groups[innerObjName];
 
                 if (!obj) {
                     console.log("DEBUG members:", groups[groupName].members);
@@ -1494,6 +1667,16 @@ function runCode(code, dt){
                     continue;
                 }
 
+                const attrError = PocosParserValidation.attributeError(
+                    groups[innerObjName] === obj ? "Gruppe" : obj.type,
+                    prop
+                );
+                if (attrError) {
+                    addError(currentLine, attrError);
+                    currentLine++;
+                    continue;
+                }
+
                 // Wert umwandeln
                 if (/^".*"$/.test(value) || /^'.*'$/.test(value)) {
                     value = value.slice(1, -1);
@@ -1501,7 +1684,16 @@ function runCode(code, dt){
                     value = parseFloat(value);
                 }
 
-                obj[prop] = value;
+                if (prop === "ebene" && groups[innerObjName] === obj) setGroupLayer(obj, value);
+                else if (prop === "ebene") obj.z = value;
+                else if (groups[innerObjName] === obj && ["vx", "vy_move", "gravity"].includes(prop)) {
+                    obj[prop] = Number(value);
+                }
+                else if (obj.type === "Linie" && ["xA", "yA", "xE", "yE"].includes(prop)) {
+                    setLineEndpoint(obj, prop, value);
+                } else if (obj.type === "Kreis" && prop === "xM") obj.x = value;
+                else if (obj.type === "Kreis" && prop === "yM") obj.y = value;
+                else obj[prop] = value;
 
                 currentLine++;
                 continue;
@@ -1516,7 +1708,7 @@ function runCode(code, dt){
                 const propObjName = propertyMatch[1];
                 const groupNameCheck = getGroupOfObject(propObjName);
 
-                if(groupNameCheck){
+                if(groupNameCheck && !groups[propObjName]){
                     addError(
                         currentLine,
                         "Objekt '" + propObjName + "' gehört zu Gruppe '" +
@@ -1530,9 +1722,39 @@ function runCode(code, dt){
                 const prop = propertyMatch[2];
                 let value = propertyMatch[3].trim();
 
-                if(objects[propObjName]){
+                if (groups[propObjName]) {
+                    const attrError = PocosParserValidation.attributeError("Gruppe", prop);
+                    if (attrError) {
+                        addError(currentLine, attrError);
+                        currentLine++;
+                        continue;
+                    }
+                    if (value.startsWith("\"") || value.startsWith("'")) value = value.slice(1, -1).trim();
+                    if (prop === "ebene") setGroupLayer(groups[propObjName], value);
+                    else if (["vx", "vy_move", "gravity"].includes(prop) && Number.isFinite(Number(value))) {
+                        groups[propObjName][prop] = Number(value);
+                    } else {
+                        addError(currentLine, `Gruppenattribut '${prop}' kann nicht gesetzt werden`);
+                    }
+                    currentLine++;
+                    continue;
+                }
 
-                    const obj = objects[propObjName];
+                if (!objects[propObjName]) {
+                    addError(currentLine, `Objekt '${propObjName}' existiert nicht`);
+                    currentLine++;
+                    continue;
+                }
+
+                const obj = objects[propObjName];
+                const attrError = PocosParserValidation.attributeError(obj.type, prop);
+                if (attrError) {
+                    addError(currentLine, attrError);
+                    currentLine++;
+                    continue;
+                }
+
+                {
 
 
                     if(value.startsWith('"') || value.startsWith("'")){
@@ -1589,25 +1811,7 @@ function runCode(code, dt){
 
                         // ✅ Linie → aus Start & Endpunkt berechnen
                         else if (obj.type === "Linie") {
-
-                            obj[prop] = value;
-
-                            const ep = getLineEndpoints(obj);
-
-                            // Wenn ein Endpunkt-Attribut gesetzt wurde, überschreiben wir die berechneten Werte
-                            if (prop === "xA") ep.xA = value;
-                            if (prop === "yA") ep.yA = value;
-                            if (prop === "xE") ep.xE = value;
-                            if (prop === "yE") ep.yE = value;
-
-                            const dx = ep.xE - ep.xA;
-                            const dy = ep.yE - ep.yA;
-
-                            obj.laenge = Math.hypot(dx, dy);
-                            obj.winkel = Math.atan2(dy, dx) * 180 / Math.PI;
-
-                            obj.x = (ep.xA + ep.xE) / 2;
-                            obj.y = (ep.yA + ep.yE) / 2;
+                            setLineEndpoint(obj, prop, value);
                         }
 
 
@@ -1715,10 +1919,7 @@ function runCode(code, dt){
         g.vy += g.gravity * dt;
 
 // ✅ Bewegung SOFORT anwenden (wichtig!)
-        for (let name of g.members){
-            const o = objects[name];
-            if(!o) continue;
-
+        for (const o of getGroupObjects(g)) {
             o.y += g.vy * dt;
         }
 
@@ -1727,10 +1928,7 @@ function runCode(code, dt){
 
             let hit = false;
 
-            for (let name of g.members){
-                const o = objects[name];
-                if(!o) continue;
-
+            for (const o of getGroupObjects(g)) {
                 let bottom = o.y;
 
                 if (o.type === "Rechteck" || o.type === "Ellipse" || o.type === "Dreieck") {
@@ -1750,10 +1948,7 @@ function runCode(code, dt){
                 // ✅ Gruppe nach oben korrigieren
                 let maxOverlap = 0;
 
-                for (let name of g.members){
-                    const o = objects[name];
-                    if(!o) continue;
-
+                for (const o of getGroupObjects(g)) {
                     let bottom = o.y;
 
                     if (o.type === "Rechteck" || o.type === "Ellipse" || o.type === "Dreieck") {
@@ -1770,10 +1965,7 @@ function runCode(code, dt){
                 }
 
                 // ✅ ALLE Objekte gleich verschieben
-                for (let name of g.members){
-                    const o = objects[name];
-                    if(!o) continue;
-
+                for (const o of getGroupObjects(g)) {
                     o.y -= maxOverlap;
                 }
 
@@ -1883,19 +2075,7 @@ function runCode(code, dt){
         const moveX = (g.vx || 0) * dt;
         const moveY = (g.vy_move || 0) * dt;
 
-        for (let name of g.members){
-
-            const o = objects[name];
-            if(!o) continue;
-
-            o.x += moveX;
-            o.y += moveY;
-
-
-        }
-
-        if (g.pivotX !== undefined) g.pivotX += moveX;
-        if (g.pivotY !== undefined) g.pivotY += moveY;
+        moveGroup(g, moveX, moveY);
     }
 
     // =========================
@@ -1911,25 +2091,30 @@ function runCode(code, dt){
         if(g._winkel !== undefined){
 
             let cx = 0, cy = 0, count = 0;
+            const members = getGroupObjects(g);
 
-            for(let name of g.members){
-                const o = objects[name];
-                if(!o) continue;
+            if (g.pivotX !== undefined && g.pivotY !== undefined) {
+                cx = g.pivotX;
+                cy = g.pivotY;
+            } else {
+                for(const o of members){
+                    cx += o.x;
+                    cy += o.y;
+                    count++;
+                }
 
-                cx += o.x;
-                cy += o.y;
-                count++;
+                if (count === 0) {
+                    delete g._winkel;
+                    continue;
+                }
+
+                cx /= count;
+                cy /= count;
             }
-
-            cx /= count;
-            cy /= count;
 
             const rad = g._winkel * Math.PI / 180;
 
-            for(let name of g.members){
-                const o = objects[name];
-                if(!o) continue;
-
+            for(const o of members){
                 const dx = o.x - cx;
                 const dy = o.y - cy;
 
@@ -1938,6 +2123,8 @@ function runCode(code, dt){
 
                 o.winkel = g._winkel;
             }
+
+            rotateNestedGroupPivots(g, cx, cy, Math.cos(rad), Math.sin(rad));
 
             delete g._winkel; // ✅ nur einmal drehen!
         }
@@ -1960,11 +2147,9 @@ function runCode(code, dt){
             cx = 0;
             cy = 0;
             let count = 0;
+            const members = getGroupObjects(g);
 
-            for(let name of g.members){
-                const o = objects[name];
-                if(!o) continue;
-
+            for(const o of members){
                 cx += o.x;
                 cy += o.y;
                 count++;
@@ -1980,10 +2165,7 @@ function runCode(code, dt){
         const cos = Math.cos(rad);
         const sin = Math.sin(rad);
 
-        for(let name of g.members){
-            const o = objects[name];
-            if(!o) continue;
-
+        for(const o of getGroupObjects(g)){
             const c = getRotationCenter(o);
 
             let dx = c.x - cx;
@@ -2008,6 +2190,8 @@ function runCode(code, dt){
 
             o.winkel -= speed * dt;
         }
+
+        rotateNestedGroupPivots(g, cx, cy, cos, sin);
     }
 
 
